@@ -19,6 +19,24 @@ defineSimpleProjectile("Skizzard Bolt", 4, 15, 12, 18, "Straight", 8, 9, false);
 defineObjProjectile("Bomb", "PlacedBomb", 40, 5, 2);
 defineObjProjectile("Dirt Bomb", "dirt", 40, 5, 2);
 
+function _projectileOwnsObject(projectile, obj) {
+    if(projectile.ownerBrainID != null && obj.brainID != null){
+        return String(projectile.ownerBrainID) === String(obj.brainID);
+    }
+    if(projectile.ownerEntity === obj) return true;
+    return !!(projectile.ownerName && obj.ownerName && projectile.ownerName === obj.ownerName);
+}
+
+function _copyProjectileState(source, target) {
+    for(const field of ["id", "lifespan", "initialLifespan", "damage", "knockback", "speed", "isMagic",
+                        "ownerBrainID", "ownerTeamId", "ownerRace", "ownerObjName", "overlayImgIndex", "overlaySize"]){
+        target[field] = source[field];
+    }
+    target.ownerEntity = source.ownerEntity;
+    target.flightPath = source.flightPath;
+    target.pos = source.pos.copy();
+}
+
 class SimpleProjectile{
     constructor(name, damage, knockback, flightPath, speed, lifespan, ownerName, color, imgNum, isMagic, ownerEntity = null){
         if (arguments.length === 0) {
@@ -44,6 +62,10 @@ class SimpleProjectile{
         this.imgNum = imgNum;
         this.cPos = testMap.globalToChunk(this.pos.x, this.pos.y);
         this.ownerEntity = ownerEntity;
+        this.ownerBrainID = ownerEntity?.brainID ?? null;
+        this.ownerTeamId = ownerEntity?.teamId ?? null;
+        this.ownerRace = ownerEntity?.race ?? null;
+        this.ownerObjName = ownerEntity?.objName ?? null;
         this.type = "Simple";
         this.deleteTag = false;
         this.id = floor(random()*100000);
@@ -56,17 +78,19 @@ class SimpleProjectile{
         this.flightPath.update(this.speed*(deltaTime/30));
         this.pos = this.flightPath.calc(this.flightPath.p);
 
+        this.lifespan -= 1/60;
+        if(this.lifespan <= 0){
+            this.deleteTag = true;
+            socket.emit("delete_proj", this);
+            return;
+        }
+
         //move projectiles between chunks
         let newCPos = testMap.globalToChunk(this.pos.x, this.pos.y);
         if(newCPos.x != this.cPos.x || newCPos.y != this.cPos.y){
-            let newProj = createProjectile(this.name, this.ownerName, this.color, this.flightPath.s.x, this.flightPath.s.y, this.flightPath.a);
-            newProj.pos = this.pos.copy();
-            newProj.flightPath.p = this.flightPath.p;
-            newProj.cPos.x = newCPos.x;
-            newProj.cPos.y = newCPos.y;
-            // Preserve custom overlay fields if present
-            if (this.overlayImgIndex !== undefined) newProj.overlayImgIndex = this.overlayImgIndex;
-            if (this.overlaySize !== undefined) newProj.overlaySize = this.overlaySize;
+            let newProj = createProjectile(this.name, this.ownerName, this.color, this.flightPath.s.x, this.flightPath.s.y, this.flightPath.a, this.ownerEntity);
+            _copyProjectileState(this, newProj);
+            newProj.cPos = newCPos;
 
             socket.emit("new_proj", newProj);
 
@@ -78,12 +102,7 @@ class SimpleProjectile{
             
             this.deleteTag = true;
             socket.emit("delete_proj", this);
-        }
-
-        this.lifespan -= 1/60;
-        if(this.lifespan <= 0){
-            this.deleteTag = true;
-            socket.emit("delete_proj", this);
+            return;
         }
 
         this.checkCollision();
@@ -117,17 +136,8 @@ class SimpleProjectile{
         //check collision with objects
         for(let j = 0; j < chunk.objects.length; j++){
             if(chunk.objects[j].z == 2){
-                // Prevent projectiles from hitting their owner entity by reference (primary check)
-                if(this.ownerEntity && chunk.objects[j] === this.ownerEntity) continue;
-                
-                // Fallback: Prevent projectiles from hitting their owner by name/id
-                let isSelf = false;
-                if(this.ownerName && chunk.objects[j].ownerName && this.ownerName === chunk.objects[j].ownerName) isSelf = true;
-                // Extra: prevent same-race, same-objName self-hit (for AI like Skizzard/Gnome)
-                if(this.ownerRace && chunk.objects[j].race && this.ownerRace === chunk.objects[j].race && this.ownerName === chunk.objects[j].ownerName) isSelf = true;
-                // Fallback: prevent by objName/race if available
-                if(this.ownerObjName && chunk.objects[j].objName && this.ownerObjName === chunk.objects[j].objName && this.ownerName === chunk.objects[j].ownerName) isSelf = true;
-                if(isSelf) continue;
+                // Brain identity survives network reconstruction and entity migration.
+                if(_projectileOwnsObject(this, chunk.objects[j])) continue;
                 let d = chunk.objects[j].pos.dist(this.pos);
                 if(d < (chunk.objects[j].size.w+chunk.objects[j].size.h)/4){
                     if(chunk.objects[j].objName == "Door"){
@@ -224,7 +234,7 @@ class SimpleProjectile{
 
 class MeleeProjectile extends SimpleProjectile{
     constructor(name, damage, knockback, x, y, a, lifespan, range, safeRange, angleWidth, ownerName, color, imgNum, isMagic, ownerEntity = null){
-        super(name, damage, knockback, createFlightPath("Stay", x, y, a), 0, lifespan, ownerName, color, imgNum, isMagic);
+        super(name, damage, knockback, createFlightPath("Stay", x, y, a), 0, lifespan, ownerName, color, imgNum, isMagic, ownerEntity);
 
         this.range = range;
         this.safeRange = safeRange;
@@ -346,10 +356,10 @@ class MeleeProjectile extends SimpleProjectile{
         // Angle from swing origin to target
         let targetAngle = targetPos.copy().sub(this.pos).heading();
         
-        // Normalize angle to -PI to PI range
+        // p5 vector headings, flight paths, and slash widths use degrees.
         let normalizeAngle = (angle) => {
-            while (angle > PI) angle -= TWO_PI;
-            while (angle < -PI) angle += TWO_PI;
+            while (angle > 180) angle -= 360;
+            while (angle < -180) angle += 360;
             return angle;
         };
         
@@ -387,10 +397,7 @@ class MeleeProjectile extends SimpleProjectile{
         //check collision with objects
         for(let j = 0; j < chunk.objects.length; j++){
             if(chunk.objects[j].z == 2 || chunk.objects[j].z == 0){
-                // Prevent melee swings from hitting the owner (self) by reference
-                if(this.ownerEntity && chunk.objects[j] === this.ownerEntity) continue;
-                // Fallback: Prevent by ownerName if available (legacy)
-                if(chunk.objects[j].ownerName && this.ownerName && chunk.objects[j].ownerName === this.ownerName) continue;
+                if(_projectileOwnsObject(this, chunk.objects[j])) continue;
                 // Create unique identifier for this object
                 let objId = chunkKey + "," + j;
                 if(this.hitTargets.has(objId)) continue; // Already hit this target
@@ -508,14 +515,10 @@ class ObjProj extends SimpleProjectile{
         //move projectiles between chunks
         let newCPos = testMap.globalToChunk(this.pos.x, this.pos.y);
         if(newCPos.x != this.cPos.x || newCPos.y != this.cPos.y){
-            let newProj = createProjectile(this.name, this.ownerName, this.color, this.flightPath.s.x, this.flightPath.s.y, this.flightPath.a);
-            newProj.pos = this.pos.copy();
-            newProj.flightPath.p = this.flightPath.p;
-            newProj.cPos.x = newCPos.x;
-            newProj.cPos.y = newCPos.y;
-            // Preserve custom overlay fields if present
-            if (this.overlayImgIndex !== undefined) newProj.overlayImgIndex = this.overlayImgIndex;
-            if (this.overlaySize !== undefined) newProj.overlaySize = this.overlaySize;
+            let newProj = createProjectile(this.name, this.ownerName, this.color, this.flightPath.s.x, this.flightPath.s.y, this.flightPath.a, this.ownerEntity);
+            _copyProjectileState(this, newProj);
+            newProj.lifespan -= 1/60;
+            newProj.cPos = newCPos;
 
             socket.emit("new_proj", newProj);
 
@@ -527,6 +530,7 @@ class ObjProj extends SimpleProjectile{
             
             this.deleteTag = true;
             socket.emit("delete_proj", this);
+            return;
         }
 
         this.lifespan -= 1/60;
@@ -641,6 +645,10 @@ class ProjectilePool {
         if (proj.type === "Simple" && this.pool.length < 1000) {
             proj.deleteTag = false;
             proj.ownerEntity = null;
+            proj.ownerBrainID = null;
+            proj.ownerTeamId = null;
+            proj.ownerRace = null;
+            proj.ownerObjName = null;
             proj.overlayImgIndex = undefined;
             proj.overlaySize = undefined;
             this.pool.push(proj);
@@ -720,6 +728,7 @@ function damageObj(chunk, obj, damage){
     socket.emit("update_obj", {
         cx: chunk.cx, cy: chunk.cy,
         objName: obj.objName, 
+        brainID: obj.brainID,
         pos: {x: obj.pos.x, y: obj.pos.y}, 
         z: obj.z, 
         update_name: "hp", 
@@ -731,6 +740,7 @@ function damageObj(chunk, obj, damage){
     socket.emit("update_obj", {
         cx: chunk.cx, cy: chunk.cy,
         objName: obj.objName, 
+        brainID: obj.brainID,
         pos: {x: obj.pos.x, y: obj.pos.y}, 
         z: obj.z, 
         update_name: "shake", 
@@ -743,12 +753,17 @@ function damageObj(chunk, obj, damage){
 
 // Grant combat XP to the entity that owns a projectile
 function grantEntityCombatXP(proj){
-    if(!proj || !proj.ownerEntity || !proj.ownerEntity.brainID) return;
-    let entity = proj.ownerEntity;
+    if(!proj) return;
+    const ownerBrainID = proj.ownerBrainID ?? proj.ownerEntity?.brainID;
+    if(ownerBrainID == null) return;
+    const brain = testMap.brains.find(b => String(b.id) === String(ownerBrainID));
+    if(brain && typeof _shouldOwnBrain === "function" && !_shouldOwnBrain(brain)) return;
+    const entity = brain?.obj || proj.ownerEntity;
+    if(!entity || entity.deleteTag) return;
     let cPos = testMap.globalToChunk(entity.pos.x, entity.pos.y);
     socket.emit("entity_combat_xp", {
         cx: cPos.x, cy: cPos.y,
-        brainID: entity.brainID
+        brainID: ownerBrainID
     });
 }
 

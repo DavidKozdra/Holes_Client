@@ -1218,6 +1218,7 @@ class InvObj extends Placeable {
 class Entity extends Placeable {
     constructor(objName, x, y, w, h, rot, z, color, health, imgNum, id, ownerName, projName, brainID, level, xp, race) {
         super(objName, x, y, w, h, rot, z, color, health, imgNum, id, ownerName, false);
+        this.type = "Entity";
         this.projName = projName;
 
         this.personality = objDic[objName]?.personality || "default";

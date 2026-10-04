@@ -53,18 +53,22 @@ var eventQueue = (function () {
     // ── Tier: COALESCE (latest-value-wins per composite key) ──
     var COALESCE_EVENTS = {
         'update_obj': function (d) {
-            return 'uo:' + (d.cx||0) + ',' + (d.cy||0) + ':' + (d.id || d.objName || '') + ':' + (d.update_name || '');
+            var identity = d.brainID != null ? 'brain:' + d.brainID : d.id;
+            if (!identity) identity = (d.objName || '') + ':' + (d.pos ? d.pos.x + ',' + d.pos.y : '');
+            return 'uo:' + (d.cx||0) + ',' + (d.cy||0) + ':' + identity + ':' + (d.update_name || '');
         },
         'update_player': function (d) {
             return 'up:' + (d.id || '');
         },
         'update_node': function (d) {
             var cp = d.chunkPos || {};
-            return 'un:' + (cp.x||0) + ',' + (cp.y||0) + ':' + (d.index||0);
+            var chunkKey = typeof cp === 'string' ? cp : (cp.x||0) + ',' + (cp.y||0);
+            return 'un:' + chunkKey + ':' + (d.index||0);
         },
         'update_iron_node': function (d) {
             var cp = d.chunkPos || {};
-            return 'uin:' + (cp.x||0) + ',' + (cp.y||0) + ':' + (d.index||0);
+            var chunkKey = typeof cp === 'string' ? cp : (cp.x||0) + ',' + (cp.y||0);
+            return 'uin:' + chunkKey + ':' + (d.index||0);
         },
         'update_nodes': function (d) {
             var cp = d.cPos || {};
@@ -150,6 +154,10 @@ var eventQueue = (function () {
         var keyFn = COALESCE_EVENTS[event];
         if (keyFn) {
             var key = keyFn(data || {});
+            // Terrain packets carry deltas; every queued dig must reach the server.
+            if ((event === 'update_node' || event === 'update_iron_node') && coalesceBuf[key]) {
+                data = Object.assign({}, data, { amt: coalesceBuf[key].data.amt + data.amt });
+            }
             coalesceBuf[key] = { event: event, data: data, ack: ack };
             _scheduleFlush();
             return;
@@ -389,6 +397,50 @@ playerStateBatcher = new PlayerStateBatcher(50); // 50ms = 20 updates per second
 // ============================================================
 // SOCKET LISTENERS - Now defined after batcher initialization
 // ============================================================
+
+function _applyWanderTarget(data) {
+    if (!data || data.id == null || !data.target ||
+        !Number.isFinite(data.target.x) || !Number.isFinite(data.target.y)) return;
+    for (const brain of testMap.brains) {
+        if (brain.id !== data.id) continue;
+        if (brain.state !== 'Wander' && brain.state !== 'Idle') return;
+        if (brain.target && brain.obj && brain.obj.pos.dist(brain.target) > 30) return;
+        brain.target = createVector(data.target.x, data.target.y);
+        return;
+    }
+}
+
+function _restoreNetworkProjectile(data) {
+    const ownerBrainID = data.ownerBrainID ?? data.ownerEntity?.brainID ?? null;
+    const ownerBrain = ownerBrainID == null ? null : testMap.brains.find(brain => brain.id === ownerBrainID);
+    const ownerEntity = ownerBrain?.obj || null;
+    const start = data.flightPath.s || data.pos;
+    const proj = createProjectile(data.name, data.ownerName, data.color, start.x, start.y, data.flightPath.a, ownerEntity);
+    proj.id = data.id;
+    proj.ownerBrainID = ownerBrainID;
+    for (const field of ['ownerTeamId', 'ownerRace', 'ownerObjName']) {
+        if (data[field] !== undefined) proj[field] = data[field];
+    }
+    for (const field of ['damage', 'knockback', 'speed', 'lifespan', 'initialLifespan']) {
+        if (Number.isFinite(data[field])) proj[field] = data[field];
+    }
+    if (typeof data.isMagic === 'boolean') proj.isMagic = data.isMagic;
+    if (data.overlayImgIndex !== undefined) proj.overlayImgIndex = data.overlayImgIndex;
+    if (data.overlaySize !== undefined) proj.overlaySize = data.overlaySize;
+    // Keep the reconstructed FlightPath prototype while restoring its progress.
+    for (const field of ['s', 'origin', 'lp']) {
+        const value = data.flightPath[field];
+        if (value && Number.isFinite(value.x) && Number.isFinite(value.y)) {
+            proj.flightPath[field] = createVector(value.x, value.y);
+        }
+    }
+    for (const field of ['p', 'lastPcalced']) {
+        if (Number.isFinite(data.flightPath[field])) proj.flightPath[field] = data.flightPath[field];
+    }
+    proj.pos = createVector(data.pos.x, data.pos.y);
+    proj.cPos = data.cPos || testMap.globalToChunk(data.pos.x, data.pos.y);
+    return proj;
+}
 
 function socketSetup(){
     // ── Connection health monitor ──
@@ -648,8 +700,7 @@ function socketSetup(){
 
         // Projectiles
         udpTransport.on('NEW_PROJECTILE', (data) => {
-            let proj = createProjectile(data.name, data.ownerName, data.color, data.pos.x, data.pos.y, data.flightPath.a);
-            proj.id = data.id;
+            let proj = _restoreNetworkProjectile(data);
             const chunkKey = getChunkKey(data.cPos.x, data.cPos.y);
             if (testMap.chunks[chunkKey] != undefined) testMap.chunks[chunkKey].projectiles.push(proj);
         });
@@ -676,11 +727,7 @@ function socketSetup(){
         });
 
         // Wander targets
-        udpTransport.on('WANDER_TARGET', (data) => {
-            for (let i = 0; i < testMap.brains.length; i++) {
-                if (data.id == testMap.brains[i].id) testMap.brains[i].target = createVector(data.target.x, data.target.y);
-            }
-        });
+        udpTransport.on('WANDER_TARGET', _applyWanderTarget);
 
         // Heal plants
         udpTransport.on('HEAL_PLANTS', (data) => {
@@ -1701,10 +1748,20 @@ function socketSetup(){
                 }
                 else if(data.brainID != undefined){
                     if(data.z == chunk.objects[i].z && data.brainID == chunk.objects[i].brainID){
-                        chunk.objects[i][data.update_name] = data.update_value;
-                        if(data.pos && chunk.objects[i].pos){
-                            chunk.objects[i].pos.x = data.pos.x;
-                            chunk.objects[i].pos.y = data.pos.y;
+                        const obj = chunk.objects[i];
+                        if(data.update_name === 'pos') {
+                            obj.pos.x = data.update_value.x;
+                            obj.pos.y = data.update_value.y;
+                            if(Number.isFinite(data.rot)) {
+                                obj.rot = data.rot;
+                                if(obj.direction !== undefined) {
+                                    const angle = (data.rot * 180 / Math.PI + 360) % 360;
+                                    obj.direction = angle >= 315 || angle < 45 ? 'right' :
+                                        angle < 135 ? 'down' : angle < 225 ? 'left' : 'up';
+                                }
+                            }
+                        } else {
+                            obj[data.update_name] = data.update_value;
                         }
                     }
                 }
@@ -1764,8 +1821,7 @@ function socketSetup(){
     })
 
     socket.on("NEW_PROJECTILE", (data) =>{
-        let proj = createProjectile(data.name, data.ownerName, data.color, data.pos.x, data.pos.y, data.flightPath.a);
-        proj.id = data.id;
+        let proj = _restoreNetworkProjectile(data);
         const chunkKey = getChunkKey(data.cPos.x, data.cPos.y);
         if(testMap.chunks[chunkKey] != undefined){
             testMap.chunks[chunkKey].projectiles.push(proj);
@@ -1861,8 +1917,7 @@ function socketSetup(){
                 // Skip projectiles with invalid position data
                 if (!data.projectiles[i].pos || !data.projectiles[i].flightPath) continue;
                 
-                let temp = createProjectile(data.projectiles[i].name, data.projectiles[i].ownerName, data.projectiles[i].color, data.projectiles[i].pos.x, data.projectiles[i].pos.y, data.projectiles[i].flightPath.a);
-                temp.id = data.projectiles[i].id;
+                let temp = _restoreNetworkProjectile(data.projectiles[i]);
                 chunk.projectiles.push(temp);
             }
         }
@@ -1945,13 +2000,7 @@ function socketSetup(){
         }
     });
 
-    socket.on("WANDER_TARGET", (data) => {
-        for(let i=0; i<testMap.brains.length; i++){
-            if(data.id == testMap.brains[i].id){
-                testMap.brains[i].target = createVector(data.target.x, data.target.y);
-            }
-        }
-    })
+    socket.on("WANDER_TARGET", _applyWanderTarget);
 
     // Handle new brain entities (e.g., from Queen's Kiss ability)
     socket.on("NEW_BRAIN", (data) => {

@@ -102,7 +102,12 @@ function _shouldOwnBrain(brain) {
     for (let i = 0; i < playerArr.length; i++) {
         const p = playerArr[i];
         if (!p || !p.pos) continue;
-        if (p.pos.dist(brain.obj.pos) < myDist) { closest = false; break; }
+        if (p === curPlayer || (curPlayer.id != null && p.id === curPlayer.id)) continue;
+        if ((p.statBlock?.stats?.hp ?? 1) <= 0) continue;
+        const distance = p.pos.dist(brain.obj.pos);
+        if (distance < myDist || (distance === myDist && String(p.id || p.name || '') < String(curPlayer.id || curPlayer.name || ''))) {
+            closest = false; break;
+        }
     }
     _brainOwnership.set(brain.id, { owned: closest, lastCheck: now });
     return closest;
@@ -162,6 +167,7 @@ class Brain {
         this._stuckFrames = 0;       // consecutive frames with negligible movement
         this._lastDigTime = 0;       // throttle dig actions (ms)
         this._digCooldownMs = 200;   // min ms between dig actions
+        this._moveTarget = null;     // actual movement destination, including retreat/kiting
     }
 
     // ══════════════════════════════
@@ -173,15 +179,30 @@ class Brain {
 
         this.stateTimer++;
         this._cleanThreatMemory();
+        const previousPos = this.obj.pos.copy();
+        const firstUpdate = this._lastPos === null;
+        this._moveTarget = null;
+
+        switch(this.state){
+            case "Idle":    this._updateIdle(); break;
+            case "Wander":  this._updateWander(); break;
+            case "Alert":   this._updateAlert(); break;
+            case "Chasing": this._updateChasing(); break;
+            case "Space":   this._updateSpace(); break;
+            case "Flee":    this._updateFlee(); break;
+            default:        this.state = "Wander"; break;
+        }
+        if(!this.obj || this.obj.deleteTag) return;
 
         // ── Stuck Detection — dig out when actually trapped in terrain ──
-        if(this._lastPos){
-            const moved = this.obj.pos.dist(this._lastPos);
+        if(!firstUpdate){
+            const moved = this.obj.pos.dist(previousPos);
             // Only count as stuck if barely moving AND actually blocked by solid terrain
             const standingInSolid = this._isSolidAt(this.obj.pos.x, this.obj.pos.y);
-            const headingBlocked = this.target ? this._isSolidAt(
-                this.obj.pos.x + Math.cos(this.obj.rot || 0) * TILESIZE,
-                this.obj.pos.y + Math.sin(this.obj.rot || 0) * TILESIZE
+            const heading = this._moveTarget ? Math.atan2(this._moveTarget.y - this.obj.pos.y, this._moveTarget.x - this.obj.pos.x) : 0;
+            const headingBlocked = this._moveTarget ? this._isSolidAt(
+                this.obj.pos.x + Math.cos(heading) * TILESIZE,
+                this.obj.pos.y + Math.sin(heading) * TILESIZE
             ) : false;
             if(moved < 1.5 && (standingInSolid || headingBlocked)){
                 this._stuckFrames++;
@@ -198,16 +219,6 @@ class Brain {
             this._digOut();
         }
         this._lastPos = this.obj.pos.copy();
-
-        switch(this.state){
-            case "Idle":    this._updateIdle(); break;
-            case "Wander":  this._updateWander(); break;
-            case "Alert":   this._updateAlert(); break;
-            case "Chasing": this._updateChasing(); break;
-            case "Space":   this._updateSpace(); break;
-            case "Flee":    this._updateFlee(); break;
-            default:        this.state = "Wander"; break;
-        }
     }
 
     // ─── IDLE: pause, look around naturally ───
@@ -349,7 +360,8 @@ class Brain {
     _updateSpace(){
         const behavior = this._behavior();
         const maxRetreat = behavior.retreatTicks || 100;
-        if(!this.targetEntity || this.targetEntity.hp <= 0){
+        if(!this.targetEntity || this.targetEntity.deleteTag || this.targetEntity.hp <= 0 ||
+           (this.targetEntity.statBlock?.stats?.hp ?? 1) <= 0){
             this._transitionTo("Wander"); this.target=null; this.targetEntity=null; this._retreatTarget=null; return;
         }
         if(this.stateTimer < maxRetreat){
@@ -359,7 +371,6 @@ class Brain {
                 this._retreatTarget = this.obj.pos.copy().sub(this.targetEntity.pos).setMag(120).add(this.obj.pos);
             }
             if(this.obj.pos.dist(this._retreatTarget) > 8) this.moveObjTowards(this._retreatTarget.x, this._retreatTarget.y, 4);
-            if(this.targetEntity.pos && this.obj.pos.dist(this.targetEntity.pos) < 60) this.stateTimer = Math.max(0, this.stateTimer-5);
             if(this.targetEntity.pos && this.obj.pos.dist(this.targetEntity.pos) > 120) this.stateTimer += 5;
         } else {
             this._retreatTarget = null;
@@ -396,11 +407,12 @@ class Brain {
     _attack(isRanged, projType){
         let chunkPos = testMap.globalToChunk(this.obj.pos.x, this.obj.pos.y);
         let toTarget = createVector(this.target.x, this.target.y).sub(this.obj.pos);
-        let ownerId = this.obj.id || this.obj.objName;
+        let ownerId = 'brain:' + this.id;
         const chunkKey = chunkPos.x+','+chunkPos.y;
 
         if(isRanged){
             let proj = createProjectile(this.obj.projName, ownerId, this.obj.color, this.obj.pos.x, this.obj.pos.y, toTarget.heading(), this.obj);
+            proj.ownerBrainID = this.id;
             if(testMap.chunks[chunkKey] != undefined){
                 testMap.chunks[chunkKey].projectiles.push(proj);
                 socket.emit("new_proj", proj);
@@ -408,6 +420,7 @@ class Brain {
         } else {
             toTarget.setMag(50);
             let proj = createProjectile(this.obj.projName, ownerId, this.obj.color, this.obj.pos.x, this.obj.pos.y, toTarget.heading(), this.obj);
+            proj.ownerBrainID = this.id;
             if(testMap.chunks[chunkKey] != undefined){
                 testMap.chunks[chunkKey].projectiles.push(proj);
                 socket.emit("new_proj", proj);
@@ -684,6 +697,7 @@ class Brain {
     // Movement with Obstacle Avoidance
     // ══════════════════════════════
     moveObjTowards(x,y,speed){
+        this._moveTarget = createVector(x, y);
         let oldChunkPos = testMap.globalToChunk(this.obj.pos.x, this.obj.pos.y);
         const oldChunkKey = oldChunkPos.key || getChunkKey(oldChunkPos.x, oldChunkPos.y);
         const oldChunk = testMap.chunks[oldChunkKey];
@@ -698,7 +712,7 @@ class Brain {
         // ── Obstacle Avoidance ──
         // Raycast 2 tiles ahead; if solid terrain, steer ±45°/±90° to slide around.
         let moveVec = createVector(x,y).sub(this.obj.pos);
-        let desiredHeading = moveVec.heading();
+        let desiredHeading = Math.atan2(moveVec.y, moveVec.x);
         let heading = desiredHeading;
 
         {
@@ -713,7 +727,10 @@ class Brain {
                         let nh = heading + sa;
                         let sx = this.obj.pos.x + Math.cos(nh)*TILESIZE*d;
                         let sy = this.obj.pos.y + Math.sin(nh)*TILESIZE*d;
-                        if(!this._isSolidAt(sx, sy)){
+                        if(!this._isSolidAt(sx, sy) && !this._isSolidAt(
+                            this.obj.pos.x + Math.cos(nh)*TILESIZE,
+                            this.obj.pos.y + Math.sin(nh)*TILESIZE
+                        )){
                             heading = nh; steered = true; break;
                         }
                     }
@@ -738,7 +755,7 @@ class Brain {
         // Apply smoothed velocity with deltaTime normalization
         let dt = Math.min(deltaTime, 50) / 30; // cap to prevent huge jumps on lag spikes
         moveVec = this._velocity.copy().mult(dt);
-        let smoothedHeading = this._velocity.heading();
+        let smoothedHeading = Math.atan2(this._velocity.y, this._velocity.x);
         this.obj.rot = smoothedHeading;
 
         if(this.obj.direction !== undefined){
@@ -749,7 +766,22 @@ class Brain {
             else this.obj.direction='up';
         }
 
-        this.obj.pos.add(moveVec);
+        // Check each short step after smoothing, so old momentum cannot cross a wall.
+        const steps = Math.max(1, Math.ceil(moveVec.mag() / (TILESIZE / 4)));
+        const step = moveVec.copy().mult(1 / steps);
+        for(let i = 0; i < steps; i++){
+            const nextX = this.obj.pos.x + step.x;
+            const nextY = this.obj.pos.y + step.y;
+            if(!this._isSolidAt(nextX, nextY)){
+                this.obj.pos.x = nextX; this.obj.pos.y = nextY;
+            } else {
+                // Slide along the free axis instead of entering the obstacle.
+                if(!this._isSolidAt(nextX, this.obj.pos.y)) this.obj.pos.x = nextX;
+                if(!this._isSolidAt(this.obj.pos.x, nextY)) this.obj.pos.y = nextY;
+                this._velocity.mult(0.5);
+                break;
+            }
+        }
 
         // Throttle movement syncs to ~10/sec
         const _now = Date.now();
@@ -762,8 +794,9 @@ class Brain {
                 z: this.obj.z,
                 id: this.obj.id,
                 brainID: this.id,
-                update_name: "hp",
-                update_value: this.obj.hp
+                rot: this.obj.rot,
+                update_name: "pos",
+                update_value: {x: this.obj.pos.x, y: this.obj.pos.y}
             });
         }
 
@@ -778,7 +811,8 @@ class Brain {
                 objName: this.obj.objName,
                 pos: {x: this.obj.pos.x, y: this.obj.pos.y},
                 z: this.obj.z,
-                brainID: this.id
+                brainID: this.id,
+                migration: true
             });
 
             let temp = createObject(
@@ -820,8 +854,9 @@ class Brain {
 
         // ── Determine best dig direction ──
         let heading;
-        if(this.target){
-            heading = createVector(this.target.x, this.target.y).sub(this.obj.pos).heading();
+        const destination = this._moveTarget || this.target;
+        if(destination){
+            heading = Math.atan2(destination.y - this.obj.pos.y, destination.x - this.obj.pos.x);
         } else {
             // No target — scan nearby tiles for the nearest air pocket and dig toward it
             heading = this._findNearestAirHeading();
@@ -844,8 +879,8 @@ class Brain {
             // Dig a 3-wide path (perpendicular neighbors) so the entity can walk through
             const perpX = Math.cos(heading + PI/2) * TILESIZE;
             const perpY = Math.sin(heading + PI/2) * TILESIZE;
-            this._digTileAt(probeX + perpX, probeY + perpY, digAmount);
-            this._digTileAt(probeX - perpX, probeY - perpY, digAmount);
+            if(this._digTileAt(probeX + perpX, probeY + perpY, digAmount)) dug = true;
+            if(this._digTileAt(probeX - perpX, probeY - perpY, digAmount)) dug = true;
         }
 
         if(dug){
@@ -902,28 +937,34 @@ class Brain {
         const idx = tx + ty * CHUNKSIZE;
         const val = chunk.data[idx];
 
-        // Only dig breakable solid tiles (skip unbreakable -1 and air 0)
-        if(val <= 0 || val === -1) return false;
+        // Bedrock stays intact; iron can remain after the dirt layer is cleared.
+        if(val === -1) return false;
+        let dug = false;
+        const predictionKey = ck + ':' + idx;
+        const expiry = Date.now() + (typeof _PREDICTION_TTL === 'number' ? _PREDICTION_TTL : 2000);
 
         // Optimistic client-side update (same logic as player dig)
-        chunk.data[idx] -= amt;
-        if(chunk.data[idx] < 0.3 && chunk.data[idx] !== -1) chunk.data[idx] = 0;
+        if(val > 0){
+            chunk.data[idx] -= amt;
+            if(chunk.data[idx] < 0.3) chunk.data[idx] = 0;
+            if(typeof _predictedNodes !== 'undefined') _predictedNodes[predictionKey] = { value: chunk.data[idx], expiry };
+            if(typeof _batchNodeUpdate === 'function') _batchNodeUpdate(ck, idx, amt);
+            dug = true;
+        }
 
         // Also dig iron layer if present
         if(chunk.iron_data && chunk.iron_data[idx] > 0){
             chunk.iron_data[idx] -= amt;
             if(chunk.iron_data[idx] < 0.3 && chunk.iron_data[idx] !== -1) chunk.iron_data[idx] = 0;
+            if(typeof _predictedIronNodes !== 'undefined') _predictedIronNodes[predictionKey] = { value: chunk.iron_data[idx], expiry };
             // Batch iron update to server
             if(typeof _batchIronUpdate === 'function'){
                 _batchIronUpdate(ck, idx, amt);
             }
+            dug = true;
         }
 
-        // Batch terrain update to server
-        if(typeof _batchNodeUpdate === 'function'){
-            _batchNodeUpdate(ck, idx, amt);
-        }
-        return true;
+        return dug;
     }
 
     // ══════════════════════════════
@@ -1088,25 +1129,4 @@ function scareBrain(brainID, proj){
             break;
         }
     }
-}
-
-// Listen for WANDER_TARGET from server and update AI target
-// Only accept when brain is in Wander/Idle with no important target to prevent mid-walk snaps
-if (typeof socket !== 'undefined') {
-    socket.on("WANDER_TARGET", data => {
-        if (!data || typeof data.id === 'undefined' || !data.target) return;
-        if (window.testMap && Array.isArray(window.testMap.brains)) {
-            for (let i = 0; i < window.testMap.brains.length; i++) {
-                let brain = window.testMap.brains[i];
-                if (brain && brain.id === data.id) {
-                    // Only accept if wandering/idle — don't interrupt chase/flee/space
-                    if(brain.state !== 'Wander' && brain.state !== 'Idle') break;
-                    // Only accept if we don't have a target or are near arrival
-                    if(brain.target && brain.obj && brain.obj.pos.dist(brain.target) > 30) break;
-                    brain.target = createVector(data.target.x, data.target.y);
-                    break;
-                }
-            }
-        }
-    });
 }
