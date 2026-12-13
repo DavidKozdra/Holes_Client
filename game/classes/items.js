@@ -543,6 +543,10 @@ class Ranged extends SimpleItem{
                     if(curPlayer.invBlock.items[this.ammoName] != undefined || (this.ammoName == "mana" && curPlayer.statBlock.stats.mp >= this.manaCost)){ //if you have item used for ammo
                         //console.log("Shoot");
                         let chunkPos = testMap.globalToChunk(curPlayer.pos.x, curPlayer.pos.y);
+                        const chunk = testMap.chunks[getChunkKey(chunkPos.x, chunkPos.y)];
+                        // Login/teleport may finish before the spawn chunk arrives.
+                        // Do not fire or consume ammunition until it is available.
+                        if (!chunk) return;
                         let toMouse = createVector(x,y).sub(curPlayer.pos).setMag(50);
                         let proj = createProjectile(
                             this.projName, curPlayer.name, curPlayer.color,
@@ -558,7 +562,7 @@ class Ranged extends SimpleItem{
                                 proj.damage += curPlayer.statBlock.stats.attack;
                             }
                         }
-                        testMap.chunks[chunkPos.x+','+chunkPos.y].projectiles.push(
+                        chunk.projectiles.push(
                             proj
                         );
                         //tell the server you made a projectile

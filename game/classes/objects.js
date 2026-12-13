@@ -933,59 +933,15 @@ class Trap extends Placeable {
         this.explodes = explodes
     }
 
-// REPLACE the entire Trap.update() with this upgraded version:
-
-update() {
+    update() {
     super.update();
+    if (this.deleteTag) return;
 
-    // Collect every valid target: ALL players + ALL entities
-    let targets = [];
-
-    // Add all players
-    let pKeys = Object.keys(players);
-    for (let i = 0; i < pKeys.length; i++) {
-        targets.push(players[pKeys[i]]);
-    }
+    // Players keep priority; nearby object candidates are shared across traps.
+    const targets = Object.values(players);
     if (curPlayer) targets.push(curPlayer);
-
-    // Add all entities within a 5x5 tile window around the trap
-    let chunkPos = testMap.globalToChunk(this.pos.x, this.pos.y);
-    let TILE = TILESIZE;
-    let TILE_RANGE = 5;
-
-    // tile coords of trap
-    let tx = floor(this.pos.x / TILE);
-    let ty = floor(this.pos.y / TILE);
-
-    for (let ox = -TILE_RANGE; ox <= TILE_RANGE; ox++) {
-        for (let oy = -TILE_RANGE; oy <= TILE_RANGE; oy++) {
-
-            let worldX = (tx + ox) * TILE;
-            let worldY = (ty + oy) * TILE;
-
-            let cPos = testMap.globalToChunk(worldX, worldY);
-            let ch = testMap.chunks[cPos.x + "," + cPos.y];
-            if (!ch) continue;
-
-            for (let i = 0; i < ch.objects.length; i++) {
-                let ob = ch.objects[i];
-                if(!ob || ob.type !=="Placeable") {
-
-                    continue;
-                }else{
-                    //console.log(ob.type)
-                }
-                // ensure entity is actually standing on that tile
-                let ex = floor(ob.pos.x / TILE);
-                let ey = floor(ob.pos.y / TILE);
-
-                if (ex === tx + ox && ey === ty + oy) {
-                    targets.push(ob);
-                }
-            }
-        }
-    }
-
+    targets.push(...testMap.getTrapTargets(this.pos, this.triggerRadius));
+    const chunkPos = testMap.globalToChunk(this.pos.x, this.pos.y);
 
     // Process triggering for every target
     for (let t of targets) {

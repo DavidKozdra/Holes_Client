@@ -62,7 +62,9 @@ test('join restores the character before requesting chunks or allowing gameplay'
     assert.equal(g.run('gameState'), 'race_selection');
     assert.equal(g.context.curPlayer, null);
     const ack = g.events.find(e => e.event === 'new_player').ack;
+    g.context.mouseIsPressed = true;
     ack({ ok: true, isReturning: true, playerSnapshot: savedCharacter() });
+    assert.equal(g.context.mouseIsPressed, false);
     assert.equal(g.run('playerJoined'), true);
     assert.equal(g.run('gameState'), 'playing');
     assert.equal(g.run('joinInProgress'), false);
@@ -183,4 +185,26 @@ test('dense chunks are sorted once and tolerate unloaded brains with no target',
         assert.ok(objects[i].z > objects[i - 1].z ||
             (objects[i].z === objects[i - 1].z && objects[i].pos.y >= objects[i - 1].pos.y));
     }
+});
+
+test('a selected bomb cannot crash or consume ammunition before the spawn chunk loads', () => {
+    const g = setup();
+    g.load('classes/objects.js');
+    g.context.LEFT = 'left';
+    g.run(`
+        curPlayer = new Player(200, 200, undefined, 'test', 0, 0, 'Veteran');
+        curPlayer.invBlock.addItem('Bomb', 3, false);
+        var bomb = curPlayer.invBlock.items.Bomb;
+        var initialBullets = bomb.bulletsLeft;
+        bomb.use(300, 200, LEFT);
+    `);
+    assert.equal(g.run('bomb.amount'), 3);
+    assert.equal(g.run('bomb.bulletsLeft'), g.run('initialBullets'));
+    assert.equal(g.run('curPlayer.invBlock.useTimer'), 0);
+    assert.equal(g.events.length, 0);
+    const chunk = g.makeChunk();
+    g.run('bomb.use(300, 200, LEFT); eventQueue.flushNow();');
+    assert.equal(chunk.projectiles.length, 1);
+    assert.equal(g.run('bomb.amount'), 2);
+    assert.equal(g.events.filter(e => e.event === 'new_proj').length, 1);
 });

@@ -1024,6 +1024,8 @@ function startGame() {
             return;
         }
         releaseJoin();
+        // The Go button's press belongs to the menu, not the selected weapon.
+        mouseIsPressed = false;
         playerJoined = true; // Saved state is ready before gameplay can send updates
 
         // Password can now be set/changed in Settings menu after login

@@ -58,7 +58,40 @@ class Map{
         return pos;
     }
 
+    getTrapTargets(pos, radius) {
+        // Traps are dense at the world edge. Scan each chunk's object list only
+        // once per simulation tick, keeping the existing Placeable eligibility.
+        if (!this._trapTargetsByChunk) this._trapTargetsByChunk = Object.create(null);
+        const tx = Math.floor(pos.x / TILESIZE), ty = Math.floor(pos.y / TILESIZE);
+        const minX = Math.max(tx - 5, Math.floor((pos.x - radius) / TILESIZE));
+        const maxX = Math.min(tx + 5, Math.floor((pos.x + radius) / TILESIZE));
+        const minY = Math.max(ty - 5, Math.floor((pos.y - radius) / TILESIZE));
+        const maxY = Math.min(ty + 5, Math.floor((pos.y + radius) / TILESIZE));
+        const nearby = [];
+        for (let cx = Math.floor(minX / CHUNKSIZE); cx <= Math.floor(maxX / CHUNKSIZE); cx++) {
+            for (let cy = Math.floor(minY / CHUNKSIZE); cy <= Math.floor(maxY / CHUNKSIZE); cy++) {
+                const key = getChunkKey(cx, cy);
+                let candidates = this._trapTargetsByChunk[key];
+                if (!candidates) {
+                    candidates = (this.chunks[key]?.objects || []).filter(obj => obj && obj.type === 'Placeable');
+                    this._trapTargetsByChunk[key] = candidates;
+                }
+                for (const obj of candidates) {
+                    if (!obj.pos || obj.deleteTag) continue;
+                    const x = Math.floor(obj.pos.x / TILESIZE), y = Math.floor(obj.pos.y / TILESIZE);
+                    if (x >= minX && x <= maxX && y >= minY && y <= maxY &&
+                        Math.hypot(obj.pos.x - pos.x, obj.pos.y - pos.y) < radius) nearby.push(obj);
+                }
+            }
+        }
+        // Preserve the original tile traversal order when several targets overlap.
+        nearby.sort((a, b) => (Math.floor(a.pos.x / TILESIZE) - Math.floor(b.pos.x / TILESIZE)) ||
+            (Math.floor(a.pos.y / TILESIZE) - Math.floor(b.pos.y / TILESIZE)));
+        return nearby;
+    }
+
     update(){
+        this._trapTargetsByChunk = null;
         let chunkPos = this.globalToChunk(curPlayer.pos.x, curPlayer.pos.y);
         for(let yOff = -1; yOff < 2; yOff++){
             for(let xOff = -1; xOff < 2; xOff++){

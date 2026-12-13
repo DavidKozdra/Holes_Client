@@ -959,7 +959,7 @@ function socketSetup(){
         players[data.id] = new Player(
             data.pos.x,
             data.pos.y,
-            data.statBlock ? data.statBlock.stats.hp : undefined,
+            data.statBlock?.stats?.hp,
             data.id,
             data.color,
             data.race,
@@ -997,7 +997,7 @@ function socketSetup(){
             players[keys[i]] = new Player(
                 playerData.pos.x,
                 playerData.pos.y,
-                playerData.statBlock ? playerData.statBlock.stats.hp : undefined,
+                playerData.statBlock?.stats?.hp,
                 keys[i],
                 playerData.color,
                 playerData.race,
