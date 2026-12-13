@@ -299,6 +299,33 @@ function applyPlayerSnapshot(data) {
     camera.pos = createVector(curPlayer.pos.x, curPlayer.pos.y);
 }
 
+// All remote-player entry points accept older/partial snapshots. A missing
+// stat record must not abort OLD_DATA and prevent YOUR_ID from being handled.
+function createRemotePlayer(data, id) {
+    if (!data?.pos || !Number.isFinite(data.pos.x) || !Number.isFinite(data.pos.y)) return null;
+    const saved = data.statBlock;
+    const namedRace = BASE_STATS.findIndex(base => base.name === saved?.stats?.name);
+    const race = [data.race, saved?.race, namedRace]
+        .find(value => Number.isInteger(value) && BASE_STATS[value]) ?? 0;
+    const player = new Player(data.pos.x, data.pos.y, undefined, id, data.color ?? 0, race, data.name);
+    const block = player.statBlock;
+    if (Number.isFinite(saved?.level)) block.level = Math.max(1, Math.floor(saved.level));
+    if (Number.isFinite(saved?.xp)) block.xp = saved.xp;
+    const levels = block.level - 1;
+    block.xpNeeded = Number.isFinite(saved?.xpNeeded) && saved.xpNeeded > 0
+        ? saved.xpNeeded : 10 + 10 * levels + 2 * levels * levels;
+    for (const [key, growth] of Object.entries(BASE_STATS[race].growth || {})) {
+        if (typeof block.stats[key] === 'number') block.stats[key] += growth * levels;
+    }
+    for (const [key, value] of Object.entries(saved?.stats || {})) {
+        if (Number.isFinite(value) && typeof block.stats[key] === 'number') block.stats[key] = value;
+    }
+    block.stats.hp = Math.max(0, Math.min(block.stats.hp, block.stats.mhp));
+    player.teamId = data.teamId || null;
+    if (data.holding) player.holding = data.holding;
+    return player;
+}
+
 // Accumulates player updates and sends them in batches every 100ms
 class PlayerStateBatcher {
     constructor(batchInterval = 100) {
@@ -823,7 +850,9 @@ function socketSetup(){
                 const pd = data.players[id];
                 if (!pd || !pd.pos) continue;
                 if (!players[id]) {
-                    players[id] = new Player(pd.pos.x, pd.pos.y, pd.statBlock ? pd.statBlock.stats.hp : undefined, id, pd.color, pd.race, pd.name);
+                    const player = createRemotePlayer(pd, id);
+                    if (!player) continue;
+                    players[id] = player;
                 } else {
                     if (!players[id].targetPos) players[id].targetPos = createVector(pd.pos.x, pd.pos.y);
                     else { players[id].targetPos.x = pd.pos.x; players[id].targetPos.y = pd.pos.y; }
@@ -955,72 +984,19 @@ function socketSetup(){
     });
 
     socket.on('NEW_PLAYER', (data) => {
-        if (!data || !data.pos) return; // guard against malformed data
-        players[data.id] = new Player(
-            data.pos.x,
-            data.pos.y,
-            data.statBlock?.stats?.hp,
-            data.id,
-            data.color,
-            data.race,
-            data.name
-        );
+        if (data?.id == null || data.id === curID) return;
+        const player = createRemotePlayer(data, data.id);
+        if (!player) return;
+        players[data.id] = player;
         updatePlayerCount();
-
-        if(data.statBlock && data.statBlock.level != 1){
-            players[data.id].statBlock.level = data.statBlock.level;
-            // Merge stats and preserve healthRegen from BASE_STATS since server doesn't track it
-            const baseRegen = BASE_STATS[players[data.id].race].healthRegen;
-            Object.assign(players[data.id].statBlock.stats, data.statBlock.stats);
-            players[data.id].statBlock.stats.healthRegen = baseRegen;
-        }
-
-        // Sync team data if player is part of a team
-        if (data.teamId) {
-            players[data.id].teamId = data.teamId;
-        }
-
-        // Sync holding/movement state
-        if (data.holding) {
-            players[data.id].holding = data.holding;
-        }
-
-        //console.log("New player added: " + data.id);
     });
 
     socket.on('OLD_DATA', (data) => {
-        if (!data || !data.players) return;
-        let keys = Object.keys(data.players);
-        for (let i = 0; i < keys.length; i++) {
-            const playerData = data.players[keys[i]];
-            if (!playerData || !playerData.pos) continue; // skip malformed entries
-            players[keys[i]] = new Player(
-                playerData.pos.x,
-                playerData.pos.y,
-                playerData.statBlock?.stats?.hp,
-                keys[i],
-                playerData.color,
-                playerData.race,
-                playerData.name
-            );
-
-            if(playerData.statBlock && playerData.statBlock.level != 1){
-                players[keys[i]].statBlock.level = playerData.statBlock.level;
-                // Merge stats and preserve healthRegen from BASE_STATS since server doesn't track it
-                const baseRegen = BASE_STATS[players[keys[i]].race].healthRegen;
-                Object.assign(players[keys[i]].statBlock.stats, playerData.statBlock.stats);
-                players[keys[i]].statBlock.stats.healthRegen = baseRegen;
-            }
-
-            // Sync team data for other players
-            if (playerData.teamId) {
-                players[keys[i]].teamId = playerData.teamId;
-            }
-
-            // Sync holding/movement state
-            if (playerData.holding) {
-                players[keys[i]].holding = playerData.holding;
-            }
+        if (!data?.players) return;
+        for (const [id, record] of Object.entries(data.players)) {
+            if (id === curID) continue;
+            const player = createRemotePlayer(record, id);
+            if (player) players[id] = player;
         }
     });
 
@@ -1114,22 +1090,9 @@ function socketSetup(){
             if (!pd || !pd.pos) continue;
 
             if (!players[id]) {
-                // Create missing player
-                players[id] = new Player(
-                    pd.pos.x,
-                    pd.pos.y,
-                    pd.statBlock ? pd.statBlock.stats.hp : undefined,
-                    id,
-                    pd.color,
-                    pd.race,
-                    pd.name
-                );
-                if (pd.statBlock && pd.statBlock.level != 1) {
-                    players[id].statBlock.level = pd.statBlock.level;
-                    const baseRegen = BASE_STATS[players[id].race].healthRegen;
-                    Object.assign(players[id].statBlock.stats, pd.statBlock.stats);
-                    players[id].statBlock.stats.healthRegen = baseRegen;
-                }
+                const player = createRemotePlayer(pd, id);
+                if (!player) continue;
+                players[id] = player;
             } else {
                 // Update existing player — low-frequency position heartbeat
                 if (!players[id].targetPos) {

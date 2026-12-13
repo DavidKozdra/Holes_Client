@@ -21,12 +21,22 @@ var race_back_button;
 var raceTitle;
 
 // Server Browser
-let serverList = JSON.parse(localStorage.getItem("servers")) || [
-    { ip: "muddygame.net", name: "Holes Offical", status: "Online" },
-    { ip: "localhost", name: "Local Server", status: "Online" }
-];
+function loadServerList() {
+    const official = { ip: 'muddygame.net', name: 'Holes Official', status: 'Online' };
+    const runningLocally = isLocalAddress(window.location?.hostname || '');
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem('servers')); } catch { /* use defaults */ }
+    if (!Array.isArray(saved)) {
+        return runningLocally ? [official, { ip: 'localhost', name: 'Local Server' }] : [official];
+    }
+    return [official, ...saved.filter(server => {
+        if (!server || typeof server.ip !== 'string' || !server.ip.trim() || server.ip === official.ip) return false;
+        // Migrate the old built-in local entry without removing user-added servers.
+        return runningLocally || server.addedByUser || server.ip !== 'localhost' || server.name !== 'Local Server';
+    })];
+}
 
-serverList[0] = { ip: "muddygame.net", name: "Holes Offical", status: "Online" };
+let serverList = loadServerList();
 
 // Tracks whether the currently selected server is hardcore/permadeath
 window.isHardcoreServer = false;
@@ -404,7 +414,8 @@ function renderServerBrowser() {
         // Functionality for the Add button
         addServerButton.mousePressed(() => {
             let newServer = {
-                ip: inputIP.value(),
+                ip: inputIP.value().trim(),
+                addedByUser: true,
             };
             if (newServer.ip) {
                 serverList.push(newServer);
@@ -478,7 +489,7 @@ function renderFilteredServerList(filterText) {
 
     const filtered = serverList.filter(
         server =>
-            server.name.toLowerCase().includes(filterText) ||
+            (server.name || server.ip).toLowerCase().includes(filterText) ||
             server.ip.toLowerCase().includes(filterText)
     );
 
@@ -600,10 +611,12 @@ function isLocalAddress(ipOrHost) {
 function fetchServerStatus(server, callback) {
     const url = getServerUrl(server) + "/status";
     fetch(url)
-        .then(response => response.json())
+        .then(response => {
+            if (!response.ok) throw new Error(`Server status: HTTP ${response.status}`);
+            return response.json();
+        })
         .then(data => callback(data))
-        .catch(error => {
-            console.error(`Error fetching status from ${server.ip}:`, error);
+        .catch(() => {
             callback({ status: "Offline", playerCount: 0 });
         });
 }

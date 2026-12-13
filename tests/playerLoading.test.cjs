@@ -12,6 +12,9 @@ function setup() {
     const timers = new Map();
     let timerId = 0;
     const listeners = {};
+    const udpHandlers = {};
+    c.udpTransport = { on: (event, callback) => { udpHandlers[event] = callback; }, isReady: () => false };
+    c.updatePlayerCount = () => {};
     c.setTimeout = callback => { timers.set(++timerId, callback); return timerId; };
     c.clearTimeout = id => timers.delete(id);
     c.localStorage = { getItem: () => null, setItem() {} };
@@ -37,7 +40,7 @@ function setup() {
         goButton = { attribute() {}, removeAttribute() {}, html() {} };
         hideMainMenuUI = hideRaceSelect = () => {};
     `);
-    return { ...game, timers, listeners };
+    return { ...game, timers, listeners, udpHandlers };
 }
 
 function savedCharacter() {
@@ -208,3 +211,34 @@ test('a selected bomb cannot crash or consume ammunition before the spawn chunk 
     assert.equal(g.run('bomb.amount'), 2);
     assert.equal(g.events.filter(e => e.event === 'new_proj').length, 1);
 });
+
+for (const event of ['OLD_DATA', 'NEW_PLAYER', 'PLAYERS_SYNC', 'UDP_PLAYERS_SYNC']) {
+    test(`${event} tolerates missing stats and legacy races without dropping valid players`, () => {
+        const g = setup();
+        const records = {
+            missing: { id: 'missing', name: 'Missing', race: null, pos: { x: 0, y: 0 }, statBlock: { level: 9, stats: null } },
+            partial: { id: 'partial', name: 'Partial', race: 99, pos: { x: 5, y: 5 }, statBlock: { race: 1, level: 5 } },
+            fresh: { id: 'fresh', name: 'Fresh', race: 0, pos: { x: 10, y: 10 } },
+            valid: { id: 'valid', name: 'Valid', race: 2, pos: { x: 20, y: 20 },
+                statBlock: { level: 5, stats: { hp: 35, mhp: 210, attack: 12 } }, teamId: 'blue' },
+        };
+        if (event === 'NEW_PLAYER') {
+            for (const record of Object.values(records)) g.handlers.NEW_PLAYER(record);
+        } else if (event === 'UDP_PLAYERS_SYNC') {
+            g.udpHandlers.PLAYERS_SYNC({ players: records });
+        } else {
+            g.handlers[event]({ players: records });
+        }
+        for (const id of Object.keys(records)) {
+            assert.ok(Number.isFinite(g.context.players[id].statBlock.stats.hp), id);
+            assert.equal(typeof g.context.players[id].pos.dist, 'function');
+        }
+        assert.equal(g.context.players.partial.race, 1);
+        assert.equal(g.context.players.missing.race, 0);
+        assert.equal(g.context.players.valid.statBlock.stats.hp, 35);
+        assert.equal(g.context.players.valid.statBlock.stats.mhp, 210);
+        assert.equal(g.context.players.valid.teamId, 'blue');
+        g.handlers.YOUR_ID({ id: 'joined-id' });
+        assert.equal(g.run('curID'), 'joined-id');
+    });
+}
