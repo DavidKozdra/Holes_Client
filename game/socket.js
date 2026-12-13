@@ -251,6 +251,54 @@ var curID = null; //The ID of the current player
 var playerStateBatcher; // Will be initialized immediately after class definition
 var playerJoined = false; // Gate: true once server has confirmed player registration
 
+// Shared by the join acknowledgement and legacy snapshot response. Restoring a
+// level is assignment, never replayed XP awards or outbound stat updates.
+function applyPlayerSnapshot(data) {
+    const savedStats = data.statBlock;
+    const namedRace = BASE_STATS.findIndex(base => base.name === savedStats?.stats?.name);
+    const race = [data.race, savedStats?.race, namedRace, curPlayer.race]
+        .find(value => Number.isInteger(value) && BASE_STATS[value]) ?? 0;
+    curPlayer.race = race;
+    if (data.name) curPlayer.name = data.name;
+    if (data.color != null) curPlayer.color = data.color;
+    if (data.pos && Number.isFinite(data.pos.x) && Number.isFinite(data.pos.y)) {
+        curPlayer.pos.x = data.pos.x;
+        curPlayer.pos.y = data.pos.y;
+    }
+    if (savedStats) {
+        const block = new StatBlock(race);
+        block.level = Number.isFinite(savedStats.level) ? Math.max(1, Math.floor(savedStats.level)) : 1;
+        block.xp = Number.isFinite(savedStats.xp) ? savedStats.xp : 0;
+        const levels = block.level - 1;
+        block.xpNeeded = Number.isFinite(savedStats.xpNeeded) && savedStats.xpNeeded > 0
+            ? savedStats.xpNeeded : 10 + 10 * levels + 2 * levels * levels;
+        for (const [key, growth] of Object.entries(BASE_STATS[race].growth || {})) {
+            if (typeof block.stats[key] === 'number') block.stats[key] += growth * levels;
+        }
+        Object.assign(block.stats, savedStats.stats || {});
+        block.stats.hp = Math.max(0, Math.min(block.stats.hp, block.stats.mhp));
+        curPlayer.statBlock = block;
+    }
+    if (data.invBlock) {
+        curPlayer.invBlock.restore(data.invBlock);
+    } else {
+        curPlayer.invBlock = new InvBlock();
+        if (typeof giveDefaultItems === 'function') giveDefaultItems();
+    }
+    curPlayer.teamId = data.teamId || null;
+    const teamColor = window.allTeams?.[curPlayer.teamId]?.color;
+    if (teamColor != null) curPlayer.color = teamColor;
+    maxDirtInv = Number.isFinite(data.maxDirtInv) ? data.maxDirtInv : 600;
+    curPlayer.maxDirtInv = maxDirtInv;
+    dirtInv = Math.min(dirtInv, maxDirtInv);
+    const moves = data.movesSlots ?? data.invBlock?.movesSlots;
+    window.serverMovesSlots = Array.isArray(moves) ? moves.slice(0, 10) : null;
+    if (Array.isArray(moves)) {
+        curPlayer.movesSlots = Array.from({ length: 10 }, (_, i) => moves[i] ?? null);
+    }
+    camera.pos = createVector(curPlayer.pos.x, curPlayer.pos.y);
+}
+
 // Accumulates player updates and sends them in batches every 100ms
 class PlayerStateBatcher {
     constructor(batchInterval = 100) {
@@ -1018,258 +1066,13 @@ function socketSetup(){
         
     });
 
-    // Handle items response from server after requesting them
+    // Older servers still send the saved character in a separate response.
     socket.on('receive_my_items', (data) => {
-        if (!curPlayer) return;
-        
-        if (data.hasOldItems) {
-            try {
-                const clampHP = (statsObj) => {
-                    if (!statsObj || typeof statsObj.hp !== 'number' || typeof statsObj.mhp !== 'number') return;
-                    if (statsObj.hp > statsObj.mhp) statsObj.hp = statsObj.mhp;
-                    if (statsObj.hp < 0) statsObj.hp = 0;
-                };
-
-                // Restore position first
-                if (data.pos && typeof data.pos.x === 'number' && typeof data.pos.y === 'number') {
-                    curPlayer.pos.x = data.pos.x;
-                    curPlayer.pos.y = data.pos.y;
-                    camera.pos = createVector(data.pos.x, data.pos.y);
-                }
-                
-                // Restore stats
-                if (data.statBlock) {
-                    const sb = data.statBlock;
-                    if (curPlayer.statBlock && typeof curPlayer.statBlock.heal === 'function') {
-                        if (sb.race != null) curPlayer.statBlock.race = sb.race;
-                        if (typeof sb.level === 'number') curPlayer.statBlock.level = sb.level;
-                        if (typeof sb.xp === 'number') curPlayer.statBlock.xp = sb.xp;
-                        if (typeof sb.xpNeeded === 'number') curPlayer.statBlock.xpNeeded = sb.xpNeeded;
-                        // Merge saved stats with base stats to ensure all properties exist
-                        if (sb.stats && typeof sb.stats === 'object') {
-                            const raceIndex = sb.race != null ? sb.race : curPlayer.race;
-                            const baseStats = JSON.parse(JSON.stringify(BASE_STATS[raceIndex]));
-                            curPlayer.statBlock.stats = Object.assign({}, baseStats, sb.stats);
-                            clampHP(curPlayer.statBlock.stats);
-                        }
-                    } else {
-                        const health = (sb.stats && typeof sb.stats.hp === 'number') ? sb.stats.hp : undefined;
-                        const raceIndex = (typeof sb.race === 'number') ? sb.race : (typeof curPlayer.race === 'number' ? curPlayer.race : 0);
-                        curPlayer.statBlock = new StatBlock(raceIndex, health);
-                        if (typeof sb.level === 'number') curPlayer.statBlock.level = sb.level;
-                        if (typeof sb.xp === 'number') curPlayer.statBlock.xp = sb.xp;
-                        if (typeof sb.xpNeeded === 'number') curPlayer.statBlock.xpNeeded = sb.xpNeeded;
-                        // Merge saved stats with base stats to ensure all properties exist
-                        if (sb.stats && typeof sb.stats === 'object') {
-                            const baseStats = JSON.parse(JSON.stringify(BASE_STATS[raceIndex]));
-                            curPlayer.statBlock.stats = Object.assign({}, baseStats, sb.stats);
-                            clampHP(curPlayer.statBlock.stats);
-                        }
-                    }
-                }
-                
-                // Restore inventory - inventory is already empty from constructor
-                if (data.invBlock) {
-                    const inv = data.invBlock;
-                    const itemsIn = inv.items || {};
-                    const names = Object.keys(itemsIn);
-                    
-                    for (let i = 0; i < names.length; i++) {
-                        const name = names[i];
-                        const rec = itemsIn[name];
-                        const amt = (rec && typeof rec.amount === 'number') ? rec.amount : (typeof rec === 'number' ? rec : 1);
-                        curPlayer.invBlock.addItem(name, amt, false);
-                        const inst = curPlayer.invBlock.items[name];
-                        if (rec && typeof rec === 'object') {
-                            if (typeof rec.durability === 'number') inst.durability = rec.durability;
-                            if (typeof rec.maxDurability === 'number') inst.maxDurability = rec.maxDurability;
-                        }
-                    }
-                    
-                    // Restore hotbar
-                    if (Array.isArray(inv.hotbar)) {
-                        curPlayer.invBlock.hotbar = inv.hotbar.slice(0, 5);
-                        for (let i = 0; i < curPlayer.invBlock.hotbar.length; i++) {
-                            const key = curPlayer.invBlock.hotbar[i];
-                            if (!key || !curPlayer.invBlock.items[key]) curPlayer.invBlock.hotbar[i] = "";
-                        }
-                    }
-                    
-                    if (typeof inv.selectedHotBar === 'number') {
-                        curPlayer.invBlock.selectedHotBar = Math.max(0, Math.min(4, inv.selectedHotBar));
-                    }
-                    
-                    // Restore equipped items
-                    if (inv.equiped && typeof inv.equiped === 'object') {
-                        const eq = inv.equiped;
-                        const slots = ["head","neck","chest","legs","feet"];
-                        for (let i = 0; i < slots.length; i++) {
-                            const s = slots[i];
-                            const itemName = eq[s] || "";
-                            curPlayer.invBlock.equiped[s] = (itemName && curPlayer.invBlock.items[itemName]) ? itemName : "";
-                        }
-                    }
-                }
-                
-                // Restore team and apply team color
-                if (data.teamId) {
-                    curPlayer.teamId = data.teamId;
-                    // Apply team color immediately if teams data is available
-                    if (window.allTeams && window.allTeams[data.teamId]) {
-                        const teamColor = window.allTeams[data.teamId].color;
-                        if (teamColor) curPlayer.color = teamColor;
-                    }
-                }
-
-                // Restore dirt bag capacity (default 600 if missing)
-                if (typeof data.maxDirtInv === 'number') {
-                    maxDirtInv = data.maxDirtInv;
-                } else {
-                    maxDirtInv = maxDirtInv || 600;
-                }
-                if (curPlayer) curPlayer.maxDirtInv = maxDirtInv;
-                if (typeof dirtInv === 'number' && dirtInv > maxDirtInv) dirtInv = maxDirtInv;
-                
-                // Restore move slots
-                if (Array.isArray(data.movesSlots)) {
-                    curPlayer.movesSlots = data.movesSlots.slice(0, 10);
-                    while (curPlayer.movesSlots.length < 10) {
-                        curPlayer.movesSlots.push(null);
-                    }
-                }
-            } catch (e) {
-                console.error('[Items] Failed to restore old inventory:', e);
-                // Fallback to starter kit on error
-                if (typeof giveDefaultItems === 'function') {
-                    giveDefaultItems();
-                }
-            }
-        } else {
-            // New player - give starter kit
-            if (typeof giveDefaultItems === 'function') {
-                giveDefaultItems();
-            }
-
-            // Reset dirt bag capacity for new players
-            maxDirtInv = 600;
-            if (curPlayer) curPlayer.maxDirtInv = maxDirtInv;
-        }
+        if (typeof pendingPlayerRestore === 'function') pendingPlayerRestore(data);
     });
 
-    // Apply saved snapshot (inventory/statBlock/pos) when provided by server
     socket.on('PLAYER_SNAPSHOT', (data) => {
-        if (!curPlayer) return;
-        try {
-            let hasOldKit = false;
-
-            const clampHP = (statsObj) => {
-                if (!statsObj || typeof statsObj.hp !== 'number' || typeof statsObj.mhp !== 'number') return;
-                if (statsObj.hp > statsObj.mhp) statsObj.hp = statsObj.mhp;
-                if (statsObj.hp < 0) statsObj.hp = 0;
-            };
-            
-            if (data.pos && typeof data.pos.x === 'number' && typeof data.pos.y === 'number') {
-                curPlayer.pos.x = data.pos.x;
-                curPlayer.pos.y = data.pos.y;
-            }
-            if (data.statBlock) {
-                const sb = data.statBlock;
-                // Preserve StatBlock methods; merge snapshot values
-                if (curPlayer.statBlock && typeof curPlayer.statBlock.heal === 'function') {
-                    if (sb.race != null) curPlayer.statBlock.race = sb.race;
-                    if (typeof sb.level === 'number') curPlayer.statBlock.level = sb.level;
-                    if (typeof sb.xp === 'number') curPlayer.statBlock.xp = sb.xp;
-                    if (typeof sb.xpNeeded === 'number') curPlayer.statBlock.xpNeeded = sb.xpNeeded;
-                    if (sb.stats && typeof sb.stats === 'object') {
-                        curPlayer.statBlock.stats = sb.stats;
-                        clampHP(curPlayer.statBlock.stats);
-                    }
-                } else {
-                    // If somehow missing methods, rehydrate a new instance
-                    const health = (sb.stats && typeof sb.stats.hp === 'number') ? sb.stats.hp : undefined;
-                    const raceIndex = (typeof sb.race === 'number') ? sb.race : (typeof curPlayer.race === 'number' ? curPlayer.race : 0);
-                    curPlayer.statBlock = new StatBlock(raceIndex, health);
-                    if (typeof sb.level === 'number') curPlayer.statBlock.level = sb.level;
-                    if (typeof sb.xp === 'number') curPlayer.statBlock.xp = sb.xp;
-                    if (typeof sb.xpNeeded === 'number') curPlayer.statBlock.xpNeeded = sb.xpNeeded;
-                    if (sb.stats && typeof sb.stats === 'object') {
-                        curPlayer.statBlock.stats = sb.stats;
-                        clampHP(curPlayer.statBlock.stats);
-                    }
-                }
-            }
-            if (data.invBlock) {
-                hasOldKit = true;
-                const inv = data.invBlock;
-                // Clear default items since we're restoring old kit
-                curPlayer.invBlock.items = {};
-                curPlayer.invBlock.hotbar = ["", "", "", "", ""];
-                curPlayer.invBlock.selectedHotBar = 0;
-                curPlayer.invBlock.equiped = { head: "", neck: "", chest: "", legs: "", feet: "" };
-                
-                // Hydrate plain item records into item instances
-                const itemsIn = inv.items || {};
-                const names = Object.keys(itemsIn);
-                for (let i = 0; i < names.length; i++) {
-                    const name = names[i];
-                    const rec = itemsIn[name];
-                    const amt = (rec && typeof rec.amount === 'number') ? rec.amount : (typeof rec === 'number' ? rec : 1);
-                    curPlayer.invBlock.addItem(name, amt, false);
-                    const inst = curPlayer.invBlock.items[name];
-                    if (rec && typeof rec === 'object') {
-                        if (typeof rec.durability === 'number') inst.durability = rec.durability;
-                        if (typeof rec.maxDurability === 'number') inst.maxDurability = rec.maxDurability;
-                    }
-                }
-
-                // Apply hotbar, validating any missing items
-                if (Array.isArray(inv.hotbar)) {
-                    curPlayer.invBlock.hotbar = inv.hotbar.slice(0, 5);
-                    for (let i = 0; i < curPlayer.invBlock.hotbar.length; i++) {
-                        const key = curPlayer.invBlock.hotbar[i];
-                        if (!key || !curPlayer.invBlock.items[key]) curPlayer.invBlock.hotbar[i] = "";
-                    }
-                }
-                // Clamp selected hotbar index
-                if (typeof inv.selectedHotBar === 'number') {
-                    const idx = Math.max(0, Math.min(4, inv.selectedHotBar));
-                    curPlayer.invBlock.selectedHotBar = idx;
-                }
-                // Apply equiped slots, validating presence
-                if (inv.equiped && typeof inv.equiped === 'object') {
-                    const eq = inv.equiped;
-                    const slots = ["head","neck","chest","legs","feet"];
-                    for (let i = 0; i < slots.length; i++) {
-                        const s = slots[i];
-                        const itemName = eq[s] || "";
-                        curPlayer.invBlock.equiped[s] = (itemName && curPlayer.invBlock.items[itemName]) ? itemName : "";
-                    }
-                }
-            }
-            // Optionally update team
-            if (data.teamId) {
-                curPlayer.teamId = data.teamId;
-            }
-
-            // Restore dirt bag capacity
-            if (typeof data.maxDirtInv === 'number') {
-                maxDirtInv = data.maxDirtInv;
-            } else {
-                maxDirtInv = maxDirtInv || 600;
-            }
-            curPlayer.maxDirtInv = maxDirtInv;
-            if (typeof dirtInv === 'number' && dirtInv > maxDirtInv) dirtInv = maxDirtInv;
-            
-            // If no old kit was restored, give default items now
-            if (!hasOldKit && typeof giveDefaultItems === 'function') {
-                console.log('[Persistence] No old kit found for player - giving default items');
-                giveDefaultItems();
-            } else if (hasOldKit) {
-                console.log('[Persistence] Old kit restored for player');
-            }
-        } catch (e) {
-            console.warn('Failed to apply PLAYER_SNAPSHOT', e);
-        }
+        if (curPlayer) applyPlayerSnapshot(data);
     });
 
     socket.on("change_name", (data) => {
@@ -1909,8 +1712,6 @@ function socketSetup(){
             temp.hp = data.objects[i].hp;
             
             chunk.objects.push(temp);
-            chunk.objects.sort((a,b) => a.pos.y - b.pos.y);
-            chunk.objects.sort((a,b) => a.z - b.z);
         }
         if(data.projectiles){
             for(let i=0; i<data.projectiles.length; i++){
@@ -1923,7 +1724,7 @@ function socketSetup(){
         }
         
         for(let i=0; i<testMap.brains.length; i++){
-            if(testMap.brains[i].obj == null){
+            if(testMap.brains[i].obj == null && testMap.brains[i].target){
                 if(
                     testMap.brains[i].target.x > data.x * CHUNKSIZE * TILESIZE &&
                     testMap.brains[i].target.x < (data.x+1) * CHUNKSIZE * TILESIZE &&
@@ -1932,11 +1733,10 @@ function socketSetup(){
                 ){
                     let temp = createObject("Ant", testMap.brains[i].target.x, testMap.brains[i].target.y, 0, 0, "", "Server", testMap.brains[i].id);
                     chunk.objects.push(temp);
-                    chunk.objects.sort((a,b) => a.pos.y - b.pos.y);
-                    chunk.objects.sort((a,b) => a.z - b.z);
                 }
             }
         }
+        chunk.objects.sort((a, b) => (a.z - b.z) || (a.pos.y - b.pos.y));
     });
 
     socket.on("GIVE_PORTALS", (data) => {

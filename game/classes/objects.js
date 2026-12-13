@@ -1235,19 +1235,19 @@ class Entity extends Placeable {
         if (level !== undefined) {
             this.statBlock.level = level;
                 // Scale stats to level
-                for (let i = 2; i <= level; i++) {
+                const levels = Number.isFinite(level) ? Math.max(0, Math.floor(level) - 1) : 0;
+                if (levels > 0) {
                     const growth = BASE_STATS[this.race].growth;
                     if(!growth) {
                         // flat health increase if no growth defined
-                        this.statBlock.stats.mhp += 10;
-                        this.statBlock.stats.hp += 10;
+                        this.statBlock.stats.mhp += 10 * levels;
+                        this.statBlock.stats.hp += 10 * levels;
                         // Fallback bump to attack when no growth table exists
-                        this.statBlock.stats.attack += 2;
-                        continue;
+                        this.statBlock.stats.attack += 2 * levels;
                     }
-                    for (let key in growth) {
+                    for (let key in (growth || {})) {
                         if (this.statBlock.stats[key] !== undefined) {
-                            this.statBlock.stats[key] += growth[key];
+                            this.statBlock.stats[key] += growth[key] * levels;
                         }
                     }
                     

@@ -1,18 +1,3 @@
-// Listen for movesSlots from server and store for use in ensureMoveSlots
-if (typeof socket !== 'undefined') {
-    socket.on('receive_my_items', function(data) {
-        console.log('[CLIENT] receive_my_items:', data);
-        // Only replace default moves if this is a returning user
-        if (data.hasOldItems && Array.isArray(data.movesSlots)) {
-            window.serverMovesSlots = data.movesSlots.slice();
-            console.log('[CLIENT] Moves set received from server:', window.serverMovesSlots);
-        } else {
-            window.serverMovesSlots = null;
-            console.log('[CLIENT] No moves set received, using defaults.');
-        }
-    });
-
-}
 // Main menu globals moved to mainMenu.js
 // This file focuses on in-game UI only
 

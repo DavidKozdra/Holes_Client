@@ -13,6 +13,8 @@ var curRace;
 var nameEntered = false;
 var raceButtons = []; // now storing "card" divs instead of p5 buttons
 var goButton;
+var joinInProgress = false;
+var pendingPlayerRestore = null;
 var nameInput;
 var raceContainer;
 var race_back_button;
@@ -920,6 +922,7 @@ function setupRaceSelectionUI() {
 // ─────────────────────────────────────────────────────────────────────
 
 function startGame() {
+    if (joinInProgress) return;
     if (!selectedServer) {
         alert("Issue with server retry.");
         return;
@@ -987,95 +990,145 @@ function startGame() {
         teamId: pendingPlayer.teamId || null
     };
 
+    joinInProgress = true;
+    playerJoined = false;
+    let active = true;
+    let loadTimer;
+    goButton.attribute('disabled', '');
+    goButton.html('Loading character…');
+    const releaseJoin = () => {
+        active = false;
+        clearTimeout(loadTimer);
+        joinInProgress = false;
+        pendingPlayerRestore = null;
+        goButton.removeAttribute('disabled');
+        goButton.html('Go');
+    };
+    const abortJoin = (message) => {
+        if (!active) return;
+        releaseJoin();
+        socket.disconnect();
+        hideRaceSelect();
+        gameState = 'initial';
+        alert(message);
+    };
+    const finishJoin = (snapshot) => {
+        if (!active) return;
+        curPlayer = pendingPlayer;
+        try {
+            applyPlayerSnapshot(snapshot);
+        } catch (error) {
+            console.error('Could not restore character:', error);
+            curPlayer = null;
+            abortJoin('Could not load your character. Please reconnect and try again.');
+            return;
+        }
+        releaseJoin();
+        playerJoined = true; // Saved state is ready before gameplay can send updates
+
+        // Password can now be set/changed in Settings menu after login
+
+        camera.pos = createVector(curPlayer.pos.x, curPlayer.pos.y);
+
+        const chunkPos = testMap.globalToChunk(curPlayer.pos.x, curPlayer.pos.y);
+        // Load the spawn chunk first, then only the neighbours the game uses.
+        testMap.getChunk(chunkPos.x, chunkPos.y);
+        for (let yOff = -1; yOff <= 1; yOff++) {
+            for (let xOff = -1; xOff <= 1; xOff++) {
+                if (xOff || yOff) testMap.getChunk(chunkPos.x + xOff, chunkPos.y + yOff);
+            }
+        }
+
+        document.getElementById("canvas-container").style.display = "block";
+
+        socket.emit("get_teams");
+
+        gameState = "playing";
+        hideMainMenuUI();
+        hideRaceSelect();
+
+        if (localStorage.getItem("tut_seen") == "true") {
+            tutorialDiv.hide();
+        } else {
+            tutorialDiv.show();
+            localStorage.setItem("tut_seen", "true");
+        }
+
+        // Clear spawn area — use update_nodes (single bulk event) instead of
+        // 200 individual dig/mine calls that would flood the socket
+        {
+            const spawnChunk = testMap.globalToChunk(curPlayer.pos.x, curPlayer.pos.y);
+            socket.emit('update_nodes', {
+                cx: spawnChunk.x, cy: spawnChunk.y,
+                pos: { x: curPlayer.pos.x, y: curPlayer.pos.y },
+                radius: 5, amt: 1
+            });
+            socket.emit('update_iron_nodes', {
+                cx: spawnChunk.x, cy: spawnChunk.y,
+                pos: { x: curPlayer.pos.x, y: curPlayer.pos.y },
+                radius: 5, amt: 1
+            });
+            // Also apply locally for immediate visual feedback
+            for (let y = -5; y < 5; y++) {
+                for (let x = -5; x < 5; x++) {
+                    const wx = curPlayer.pos.x + x * TILESIZE;
+                    const wy = curPlayer.pos.y + y * TILESIZE;
+                    const cp = testMap.globalToChunk(wx, wy);
+                    const ck = cp.key || getChunkKey(cp.x, cp.y);
+                    const ch = testMap.chunks[ck];
+                    if (ch) {
+                        const lx = floor(wx / TILESIZE) - cp.x * CHUNKSIZE;
+                        const ly = floor(wy / TILESIZE) - cp.y * CHUNKSIZE;
+                        const idx = lx + ly * CHUNKSIZE;
+                        if (idx >= 0 && idx < CHUNKSIZE * CHUNKSIZE) {
+                            if (ch.data[idx] > 0) ch.data[idx] = 0;
+                            if (ch.iron_data && ch.iron_data[idx] > 0) ch.iron_data[idx] = 0;
+                        }
+                    }
+                }
+            }
+        }
+    };
+
     const tryJoin = (passwordAttempt = "") => {
         const payload = { ...basePayload };
         if (passwordAttempt) {
             payload.password = passwordAttempt;
         }
 
+        clearTimeout(loadTimer);
+        loadTimer = setTimeout(() => abortJoin('Loading timed out. Please reconnect to the server and try again.'), 30000);
         socket.emit("new_player", payload, (resp) => {
+            if (!active) return;
             if (!resp || resp.ok !== true) {
                 const code = resp?.code || "UNKNOWN";
                 if (code === "PASSWORD_REQUIRED" || code === "BAD_PASSWORD") {
                     const promptMsg = resp?.message || "Enter password for this player:";
                     const pw = prompt(promptMsg, "");
                     if (pw === null) {
+                        releaseJoin();
                         alert("Join cancelled.");
                         return;
                     }
                     tryJoin(pw);
                     return;
                 } else if (code === "NAME_IN_USE") {
+                    releaseJoin();
                     alert("That name is already in use.");
                 } else {
+                    releaseJoin();
                     alert(resp?.message || "Unable to join.");
                 }
                 return;
             }
 
-            curPlayer = pendingPlayer;
-            playerJoined = true; // Server confirmed registration — allow batcher to send
-
-            // Password can now be set/changed in Settings menu after login
-
-            camera.pos = createVector(curPlayer.pos.x, curPlayer.pos.y);
-
-            let chunkPos = testMap.globalToChunk(curPlayer.pos.x, curPlayer.pos.y);
-            for (let yOff = -2; yOff < 3; yOff++) {
-                for (let xOff = -2; xOff < 3; xOff++) {
-                    testMap.getChunk(chunkPos.x + xOff, chunkPos.y + yOff);
-                }
-            }
-
-            document.getElementById("canvas-container").style.display = "block";
-
-            socket.emit("request_my_items", { name: nameVal });
-            socket.emit("get_teams");
-
-            gameState = "playing";
-            hideMainMenuUI();
-            hideRaceSelect();
-
-            if (localStorage.getItem("tut_seen") == "true") {
-                tutorialDiv.hide();
+            if (resp.playerSnapshot) {
+                finishJoin(resp.playerSnapshot);
             } else {
-                tutorialDiv.show();
-                localStorage.setItem("tut_seen", "true");
-            }
-
-            // Clear spawn area — use update_nodes (single bulk event) instead of
-            // 200 individual dig/mine calls that would flood the socket
-            {
-                const spawnChunk = testMap.globalToChunk(curPlayer.pos.x, curPlayer.pos.y);
-                socket.emit('update_nodes', {
-                    cx: spawnChunk.x, cy: spawnChunk.y,
-                    pos: { x: curPlayer.pos.x, y: curPlayer.pos.y },
-                    radius: 5, amt: 1
-                });
-                socket.emit('update_iron_nodes', {
-                    cx: spawnChunk.x, cy: spawnChunk.y,
-                    pos: { x: curPlayer.pos.x, y: curPlayer.pos.y },
-                    radius: 5, amt: 1
-                });
-                // Also apply locally for immediate visual feedback
-                for (let y = -5; y < 5; y++) {
-                    for (let x = -5; x < 5; x++) {
-                        const wx = curPlayer.pos.x + x * TILESIZE;
-                        const wy = curPlayer.pos.y + y * TILESIZE;
-                        const cp = testMap.globalToChunk(wx, wy);
-                        const ck = cp.key || getChunkKey(cp.x, cp.y);
-                        const ch = testMap.chunks[ck];
-                        if (ch) {
-                            const lx = floor(wx / TILESIZE) - cp.x * CHUNKSIZE;
-                            const ly = floor(wy / TILESIZE) - cp.y * CHUNKSIZE;
-                            const idx = lx + ly * CHUNKSIZE;
-                            if (idx >= 0 && idx < CHUNKSIZE * CHUNKSIZE) {
-                                if (ch.data[idx] > 0) ch.data[idx] = 0;
-                                if (ch.iron_data && ch.iron_data[idx] > 0) ch.iron_data[idx] = 0;
-                            }
-                        }
-                    }
-                }
+                // Rollout compatibility: stay in the menu until an older server
+                // returns the character. Never send a level-1 placeholder.
+                pendingPlayerRestore = finishJoin;
+                socket.emit('request_my_items', { name: nameVal });
             }
         });
     };

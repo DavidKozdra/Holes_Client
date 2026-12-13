@@ -21,6 +21,39 @@ class InvBlock{
         this.lastLabelItem = ""; // Track last displayed item
     }
 
+    restore(saved) {
+        // Replace the inventory in one pass; repeated snapshots must not add items twice.
+        const items = Object.create(null);
+        for (const [name, record] of Object.entries(saved.items || {})) {
+            const amount = typeof record === 'number' ? record : record?.amount ?? 1;
+            if (!Number.isFinite(amount) || amount <= 0) continue;
+            if (!Object.hasOwn(itemDic, name)) {
+                // Keep removed items as inert keepsakes, using an existing image.
+                // One old item must not abort the rest of a character's restore.
+                Object.defineProperty(itemDic, name, { configurable: true, enumerable: true, writable: true,
+                    value: { ...itemDic.Rock, name, type: 'SimpleItem', cost: [],
+                        desc: 'An item from an earlier version of Holes.' } });
+            }
+            const item = createItem(name);
+            item.amount = amount;
+            if (Number.isFinite(record?.durability)) item.durability = record.durability;
+            if (Number.isFinite(record?.maxDurability)) item.maxDurability = record.maxDurability;
+            items[name] = item;
+        }
+        this.items = items;
+        this.hotbar = Array.from({ length: 10 }, (_, i) => {
+            const name = saved.hotbar?.[i];
+            return name && items[name] ? name : '';
+        });
+        this.selectedHotBar = Number.isInteger(saved.selectedHotBar)
+            ? Math.max(0, Math.min(9, saved.selectedHotBar)) : 0;
+        for (const slot of Object.keys(this.equiped)) {
+            const name = saved.equiped?.[slot];
+            this.equiped[slot] = name && items[name] ? name : '';
+        }
+        this.curItem = '';
+    }
+
     addItem(item,amount,toPlayer){
         if(this.items[item] == undefined){
             this.items[item] = createItem(item);
