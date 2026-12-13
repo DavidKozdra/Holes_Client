@@ -22,6 +22,7 @@ function setup() {
     c.addEventListener = (event, callback) => { listeners[event] = callback; };
     c.alert = message => game.events.push({ event: 'alert', message });
     c.socket.connected = true;
+    c.socket.id = 'test-player';
     c.socket.disconnect = () => { c.socket.connected = false; };
     c.socket.emit = (event, data, ack) => game.events.push({ event, data, ack });
     c.tutorialDiv = { show() {}, hide() {} };

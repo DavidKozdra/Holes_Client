@@ -8,7 +8,7 @@
 //   • CDN        — third-party CDN libs (cache-first, 7-day expiry)
 // ============================================================
 
-const CACHE_VERSION = 30;
+const CACHE_VERSION = 31;
 const APP_SHELL_CACHE  = `holes-shell-v${CACHE_VERSION}`;
 const ASSETS_CACHE     = `holes-assets-v${CACHE_VERSION}`;
 const CDN_CACHE        = `holes-cdn-v${CACHE_VERSION}`;

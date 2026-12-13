@@ -936,6 +936,10 @@ function setupRaceSelectionUI() {
 
 function startGame() {
     if (joinInProgress) return;
+    if (!socket?.connected || !socket.id) {
+        alert('Still connecting to the server. Please try again in a moment.');
+        return;
+    }
     if (!selectedServer) {
         alert("Issue with server retry.");
         return;
@@ -981,7 +985,7 @@ function startGame() {
         200,
         200,
         undefined,
-        curID,
+        socket.id,
         0,
         curRace,
         nameVal
@@ -1138,8 +1142,12 @@ function startGame() {
             }
 
             if (resp.playerSnapshot) {
+                pendingPlayer.id = resp.id || socket.id;
+                curID = pendingPlayer.id;
                 finishJoin(resp.playerSnapshot);
             } else {
+                pendingPlayer.id = socket.id;
+                curID = pendingPlayer.id;
                 // Rollout compatibility: stay in the menu until an older server
                 // returns the character. Never send a level-1 placeholder.
                 pendingPlayerRestore = finishJoin;
