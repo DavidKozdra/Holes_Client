@@ -49,6 +49,8 @@ function setupUI() {
     defineSignUI();
     defineStatsPanel();
     defineRacePortrait();
+    // Repeated setup uses the same callback, so the browser keeps one listener.
+    window.addEventListener('keydown', handleStatsPanelKeydown);
 
     // Create player name button once
     nameBtn = createButton("");
@@ -1559,6 +1561,19 @@ function updateManaDisplay(mp, mmp) {
 }
 
 
+function handleStatsPanelKeydown(e) {
+    if (e.repeat || (e.key !== 'v' && e.key !== 'V')) return;
+    if (!curPlayer || !statsPanel || !["playing", "chating", "paused", "pause", "team_select", "inventory", "crafting", "swap_inv", "player_status"].includes(gameState)) return;
+    const focused = document.activeElement;
+    if (focused && (focused.matches('input, textarea, select') || focused.isContentEditable)) return;
+    if (statsPanel.style('display') === 'none') {
+        updateStatsPanel();
+        statsPanel.show();
+    } else {
+        statsPanel.hide();
+    }
+}
+
 function renderPlayerCardUI() {
     // ── Mobile: skip the complex canvas card, use DOM HUD instead ──
     const _isMobile = (typeof isMobileDevice !== 'undefined' && isMobileDevice) ||
@@ -1589,19 +1604,6 @@ function renderPlayerCardUI() {
         }
         // Otherwise, let user toggle it manually
     }
-    // Allow toggling stats panel with 'V' key (since C is crafting)
-    window.addEventListener('keydown', function(e) {
-        if ((e.key === 'v' || e.key === 'V') && !document.activeElement.matches('input, textarea')) {
-            if (statsPanel) {
-                if (statsPanel.style('display') === 'none') {
-                    updateStatsPanel();
-                    statsPanel.show();
-                } else {
-                    statsPanel.hide();
-                }
-            }
-        }
-    });
     if (hudStatsPopup) {
         hudStatsPopup.style.display = 'none';
     }

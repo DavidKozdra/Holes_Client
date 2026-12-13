@@ -8,7 +8,7 @@
 //   • CDN        — third-party CDN libs (cache-first, 7-day expiry)
 // ============================================================
 
-const CACHE_VERSION = 25;
+const CACHE_VERSION = 27;
 const APP_SHELL_CACHE  = `holes-shell-v${CACHE_VERSION}`;
 const ASSETS_CACHE     = `holes-assets-v${CACHE_VERSION}`;
 const CDN_CACHE        = `holes-cdn-v${CACHE_VERSION}`;
@@ -50,6 +50,7 @@ const APP_SHELL_URLS = [
   './craftingUI.js',
   './inventoryUI.js',
   './backgroundLoop.js',
+  './sw-register.js',
 
   // Classes
   './classes/player.js',
@@ -98,7 +99,7 @@ function isCDN(url)     { return url.origin !== self.location.origin; }
 
 // ── INSTALL ──────────────────────────────────────────────────
 self.addEventListener('install', event => {
-  self.skipWaiting();
+  // Updated workers wait until the player accepts the reload prompt.
   event.waitUntil(
     caches.open(APP_SHELL_CACHE).then(cache =>
       Promise.allSettled(
@@ -218,6 +219,9 @@ async function staleWhileRevalidate(request, cacheName) {
 
 // ── MESSAGE HANDLER — manual cache clear / skip-waiting ──────
 self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'GET_VERSION' && event.ports[0]) {
+    event.ports[0].postMessage({ version: CACHE_VERSION });
+  }
   if (event.data === 'skipWaiting') {
     self.skipWaiting();
   }

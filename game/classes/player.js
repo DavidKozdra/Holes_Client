@@ -369,28 +369,31 @@ update() {
        VELOCITY BUILDUP  (local player only)
        ========================= */
     let speedMultiplier = this.isDashing ? this.dashSpeedMultiplier : 1;
-    let accel =
+    // Preserve the previous 60 FPS pace; input is velocity, not acceleration.
+    const inputSpeed =
         BASE_SPEED *
         this.statBlock.stats.runningSpeed *
         speedMultiplier *
-        (deltaTime / 30);
+        ((1000 / 60) / 30);
 
-    if (this.holding.w) { this.vel.y -= accel; this.direction = "up"; }
-    if (this.holding.s) { this.vel.y += accel; this.direction = "down"; }
-    if (this.holding.a) { this.vel.x -= accel; this.direction = "left"; }
-    if (this.holding.d) { this.vel.x += accel; this.direction = "right"; }
+    if (this.holding.w) { this.vel.y -= inputSpeed; this.direction = "up"; }
+    if (this.holding.s) { this.vel.y += inputSpeed; this.direction = "down"; }
+    if (this.holding.a) { this.vel.x -= inputSpeed; this.direction = "left"; }
+    if (this.holding.d) { this.vel.x += inputSpeed; this.direction = "right"; }
 
     /* =========================
        STABLE COLLISION MOVEMENT  (local player only)
        (axis separated)
        ========================= */
-    let movement = this.vel.copy().mult(deltaTime / 33);
+    const elapsedMs = Number.isFinite(deltaTime) ? Math.max(0, Math.min(deltaTime, 100)) : 0;
+    let movement = this.vel.copy().mult(elapsedMs / 33);
     const maxStep = TILESIZE * 0.25;
+    const maxAxisSteps = 32;
 
     const moveAxis = (axis, amount) => {
         let remaining = amount;
 
-        while (Math.abs(remaining) > 0.001) {
+        for (let steps = 0; steps < maxAxisSteps && Math.abs(remaining) > 0.001; steps++) {
             let step = constrain(remaining, -maxStep, maxStep);
 
             let testPos = this.pos.copy();

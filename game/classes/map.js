@@ -83,7 +83,9 @@ class Map{
             for(let xOff = -1; xOff < 2; xOff++){
                 cpos.x = ((chunkPos.x+xOff)*CHUNKSIZE*TILESIZE)-camera.pos.x+(width/2);
                 cpos.y = ((chunkPos.y+yOff)*CHUNKSIZE*TILESIZE)-camera.pos.y+(height/2);
-                image(dirtFloorImg, cpos.x, cpos.y, 1600, 1600 );
+                if (cpos.x < width && cpos.y < height && cpos.x + 1600 > 0 && cpos.y + 1600 > 0) {
+                    image(dirtFloorImg, cpos.x, cpos.y, 1600, 1600);
+                }
             }
         }
 
@@ -206,10 +208,6 @@ class Chunk{
     }
   
     render(){
-        const rightChunk = testMap.chunks[getChunkKey(this.cx + 1, this.cy)];
-        const bottomChunk = testMap.chunks[getChunkKey(this.cx, this.cy + 1)];
-        const bottomRightChunk = testMap.chunks[getChunkKey(this.cx + 1, this.cy + 1)];
-
         for(let i = 0; i < this.objects.length; i++){
             if(this.objects[i].z < 2){
                 this.objects[i].render("none");
@@ -227,11 +225,32 @@ class Chunk{
         for(let i = 0; i < this.floatingTexts.length; i++){
             this.floatingTexts[i].render();
         }
-        
+
+        this.renderTerrain();
+
+        // Sprites can extend into the viewport from an offscreen chunk.
+        for(let i = 0; i < this.objects.length; i++){
+            if(this.objects[i].z >= 2){
+                this.objects[i].render("none");
+            }
+        }
+    }
+
+    renderTerrain(){
+        // Include one tile of padding for clipping/antialiasing at the edges.
+        const minX = Math.max(0, Math.floor((camera.pos.x - width / 2) / TILESIZE) - this.cx * CHUNKSIZE - 1);
+        const minY = Math.max(0, Math.floor((camera.pos.y - height / 2) / TILESIZE) - this.cy * CHUNKSIZE - 1);
+        const maxX = Math.min(CHUNKSIZE, Math.ceil((camera.pos.x + width / 2) / TILESIZE) - this.cx * CHUNKSIZE + 1);
+        const maxY = Math.min(CHUNKSIZE, Math.ceil((camera.pos.y + height / 2) / TILESIZE) - this.cy * CHUNKSIZE + 1);
+        if (minX >= maxX || minY >= maxY) return;
+
+        const rightChunk = testMap.chunks[getChunkKey(this.cx + 1, this.cy)];
+        const bottomChunk = testMap.chunks[getChunkKey(this.cx, this.cy + 1)];
+        const bottomRightChunk = testMap.chunks[getChunkKey(this.cx + 1, this.cy + 1)];
         push();
         beginClip();
-        for (let x = 0; x < CHUNKSIZE; x++){
-            for (let y = 0; y < CHUNKSIZE; y++){
+        for (let x = minX; x < maxX; x++){
+            for (let y = minY; y < maxY; y++){
                 //holds the values at each corner
                 let corners = [
                     this.iron_data[x + y * CHUNKSIZE],
@@ -458,8 +477,8 @@ class Chunk{
         beginClip();
         fill("#3B1725"); //old one is #3B1725
         //noStroke();
-        for (let x = 0; x < CHUNKSIZE; x++){
-            for (let y = 0; y < CHUNKSIZE; y++){
+        for (let x = minX; x < maxX; x++){
+            for (let y = minY; y < maxY; y++){
                 //holds the values at each corner
                 let corners = [
                     this.data[x + y * CHUNKSIZE],
@@ -680,11 +699,6 @@ class Chunk{
         image(chunkDirtImg, this.cx*CHUNKSIZE*TILESIZE - camera.pos.x + width/2, this.cy*CHUNKSIZE*TILESIZE - camera.pos.y + height/2, 1600, 1600);
         pop();
 
-        for(let i = 0; i < this.objects.length; i++){
-            if(this.objects[i].z >= 2){
-                this.objects[i].render("none");
-            }
-        }
     }
 
     toString(){
